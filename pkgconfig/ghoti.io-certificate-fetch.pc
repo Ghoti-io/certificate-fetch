@@ -1,0 +1,7 @@
+Name: Ghoti.io Certificate Fetch(BRANCH)
+Description: Fetches the revocation evidence a TLS handshake waits for
+Version: (VERSION)
+URL: https://github.com/Ghoti-io/certificate-fetch
+Libs: -L(PC_LIB_DIR) -l(SUITE)-(PROJECT)(BRANCH)
+CFlags: -I(PC_INCLUDE_DIR)
+Requires: (REQUIRES)

@@ -69,7 +69,7 @@ strangers() {
 
 # The lines on stdin that give a dial an endpoint or a route.
 routes() {
-  grep -nE '(\.|->)(tls|tls_host|tls_host_len|hops|hop_count)[[:space:]]*=[^=]' ||
+  grep -nE '(\.|->)(tls|tls_host|tls_host_len|route)[[:space:]]*=[^=]' ||
     true
 }
 
@@ -80,7 +80,7 @@ fail() {
 }
 
 for name in ghotiio_net_0_gnio_conn_start_tls \
-  ghotiio_net_0_gnio_tls_endpoint_create ghotiio_net_0_gnio_proxy_parse \
+  ghotiio_net_0_gnio_tls_endpoint_create ghotiio_net_0_gnio_route_create \
   ghotiio_net_0_debug_gnio_dial_address ghotiio_tls_0_gtls_conn_new \
   ghotiio_http_client_0_ghcli_pool_get; do
   [ -n "$(printf '%s\n' "$name" | strangers)" ] ||
@@ -88,7 +88,7 @@ for name in ghotiio_net_0_gnio_conn_start_tls \
 done
 [ -z "$(printf 'ghotiio_net_0_gnio_dial_name\n' | strangers)" ] ||
   fail 'a name on the list was refused'
-for line in '  o.tls = endpoint;' '  o.hops = &hop;' '  o->hop_count = 1;'; do
+for line in '  o.tls = endpoint;' '  o.route = route;' '  o->route = proxies;'; do
   [ -n "$(printf '%s\n' "$line" | routes)" ] ||
     fail "\"$line\" was let through, so this certifies nothing"
 done

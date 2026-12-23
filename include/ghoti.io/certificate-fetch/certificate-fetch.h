@@ -31,6 +31,7 @@
 
 #include <ghoti.io/certificate-fetch/allocator.h>
 #include <ghoti.io/certificate-fetch/core.h>
+#include <ghoti.io/certificate-fetch/fetcher.h>
 #include <ghoti.io/certificate-fetch/libver.h>
 
 #endif // GHOTI_IO_GCFETCH_CERTIFICATE_FETCH_H

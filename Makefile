@@ -8,21 +8,21 @@ SUITE := ghoti.io
 PROJECT := certificate-fetch
 
 # The libraries this one depends on.  Each is found by pkg-config and is a hard
-# error when it is not.  A library is listed only once this one uses a symbol
-# from it, so the list grows with the code: the commit that first calls into a
-# library adds it here, to EDGES_ALLOWED and to the suite manifest together.
-# Planned:
+# error when it is not.
 #   certificate - the requests to make and the URLs a certificate names.
 #   tls - what a suspended handshake wants, and where the answers go.
 #   http - the HTTP/1.1 codec.
-#   net - dialing, connections, deadlines and the memory budget.
-DEPS := cutil
+#   net - dialing, the address classes, deadlines and the memory budget.
+DEPS := cutil certificate tls http net
 
 # The Ghoti libraries this one may include or link (check-edges): exactly DEPS,
 # so an edge is allowed only once the suite manifest declares it.
-EDGES_ALLOWED := cutil
+EDGES_ALLOWED := cutil|certificate|tls|http|net
 
 BUILD ?= release
+# The build as given (release or debug), before the platform is prefixed to it
+# below; check-defects passes it to its nested makes.
+BUILD_TYPE := $(BUILD)
 MAJOR_VERSION := 0
 MINOR_VERSION := 0.0
 VERSION_MINOR_ONLY := $(word 1,$(subst ., ,$(MINOR_VERSION)))
@@ -269,14 +269,17 @@ LIBOBJECTS := $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SOURCES))
 
 TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cflags gtest`
 
-# Nothing here reads input yet, so the one fuzz harness drives the entry points
-# that exist (see tests/fuzz/fuzz_core.cpp). It is not a gate: it needs clang,
-# and `make fuzz` is a campaign, not a check. The first function that reads
-# input brings its own harness and corpus.
+# Each fuzz harness has a corpus of its own under tests/fuzz/corpus. `make fuzz`
+# is a campaign, not a gate: it needs clang. `fuzz-replay`, which feeds the
+# committed corpus through each harness built with the ordinary compiler, is the
+# gate.
 #
 # coverage clears this: --coverage links the gcov runtime, whose mangle_path
 # check-symbols is right to reject in a shipping library.
-TEST_GATES ?= check-symbols check-aliasing check-stamps check-edges check-harden examples check-sanitizer-build
+TEST_GATES ?= check-symbols check-aliasing check-stamps check-edges check-reach check-harden examples check-sanitizer-build \
+	fuzz-replay check-fuzz-ub check-defects-selftest check-defects
+# Gates of that list to leave out of one run (SKIP_GATES=check-defects).
+SKIP_GATES ?=
 
 VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1
 
@@ -392,11 +395,12 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
 
-.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing check-edges check-harden
+.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing check-edges check-reach check-harden
 .PHONY: libver-gen
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch check-sanitizer-build
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
-.PHONY: fuzz fuzz-clean fuzz-core fuzz-run-core
+.PHONY: fuzz fuzz-clean fuzz-core fuzz-run-core fuzz-fetch fuzz-run-fetch
+.PHONY: fuzz-replay check-fuzz-ub check-fuzz-ub-run check-alloc-sweep check-defects check-defects-selftest test-tsan
 
 watch: ## Watch sources and rebuild
 	@while true; do \
@@ -455,6 +459,11 @@ check-edges: $(APP_DIR)/$(TARGET) ## Fail on an #include or NEEDED edge outside 
 	@tools/check-edges.sh --allowed '$(EDGES_ALLOWED)' --self $(PROJECT) --includes .
 	@tools/check-edges.sh --allowed '$(EDGES_ALLOWED)' --self $(PROJECT) --links $(APP_DIR)
 
+check-reach: $(APP_DIR)/$(TARGET) ## Fail if the library can reach TLS, a proxy or a pool
+ifeq ($(OS_NAME), Linux)
+	@tools/check-reach.sh $(APP_DIR)/$(TARGET)
+endif
+
 # The hardening flags, read back: a probe that stops matching, a flag lost from a
 # variable, or one a tool took and did nothing with, all look like flags that
 # worked. On Linux:
@@ -466,15 +475,13 @@ check-edges: $(APP_DIR)/$(TARGET) ## Fail on an #include or NEEDED edge outside 
 #   the compiler      has to make different code of that function when the flag
 #                     is turned off after LIB_CFLAGS, so it was on in them. The
 #                     same flags twice have to make the same code;
-#   the library       has to have RELRO and BIND_NOW, the canary's failure call,
-#                     and a checked copy. The control is that function built with
-#                     none of them, where each has to be found missing.
+#   the library       has to have RELRO and BIND_NOW and the canary's failure
+#                     call. The control is that function built with none of them,
+#                     where each has to be found missing.
 #
-# Two marks are not asked of the library yet: it has no array on a stack and no
-# copy whose destination the compiler can size, so it calls neither the canary's
-# failure nor a checked copy. Both flags are still held, by the code comparison.
-# The change that brings either puts its mark back: ' canary' in the first judge
-# line, ' checked-copies' in the last.
+# A checked copy is not asked of the library: where the compiler can size a
+# destination here it can also prove that the copy fits, so it leaves the check
+# out. The flag is held by the code comparison.
 HARDEN_DIR := $(BUILD_DIR)/harden
 check-harden: ## Fail if the library was not built and linked with the hardening flags
 check-harden: $(APP_DIR)/$(TARGET)
@@ -502,7 +509,7 @@ ifeq ($(OS_NAME), Linux)
 		without=$$(built "$$off") || fail "the probe did not compile with $$off"; \
 		[ "$$with" != "$$without" ] || fail "$$off changes nothing, so what it turns off is not on in LIB_CFLAGS"; \
 	}; \
-	judge -fno-stack-protector '' -fstack-protector-strong; \
+	judge -fno-stack-protector ' canary' -fstack-protector-strong; \
 	judge -fno-stack-clash-protection '' -fstack-clash-protection; \
 	judge -fcf-protection=none '' -fcf-protection=full; \
 	$(if $(filter -fsanitize=%,$(HARDEN_PROBE_CFLAGS)),,judge -U_FORTIFY_SOURCE '' \
@@ -531,6 +538,79 @@ ifeq ($(OS_NAME), Linux)
 	printf 'check-harden: the library has %s; each of%s changes the code\n' "$$wanted" "$$offs"
 endif
 	@printf 'check-harden: %s\n' '$(strip $(HARDEN_CFLAGS) $(HARDEN_LDFLAGS))'
+
+# check-defects.sh is itself a gate, so it is shown to fail: a stand-in for
+# make drives it through a caught plant, a plant that passes, a stale anchor,
+# a plant below its verdict and a miscount, and the exit status is required.
+check-defects-selftest: ## Fail unless check-defects.sh turns red for a failing plant
+	@tools/check-defects-selftest.sh
+
+# The tests are a gate only if they are seen to fail. tools/check-defects.sh
+# copies the tree, plants each defect it lists, and requires that the test
+# written for it fails (and that the unpatched copy passes). It builds its
+# copies itself, so it works on a tree nobody has built. The nested makes get
+# this make's own -j (none given means 1) and the same BUILD. How many plants
+# run at once is the script's to say, from GHOTI_PLANT_WORKERS or the machine,
+# whatever -j is.
+check-defects: ## Fail unless the tests catch each planted defect
+	@GHOTI_CHECK_JOBS=$(or $(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))),1) \
+		tools/check-defects.sh "$(MAKE)" "$(BUILD_DIR)" "$(EXE_EXTENSION)" \
+		BUILD=$(BUILD_TYPE) $(if $(PREFIX),PREFIX=$(PREFIX))
+
+# Every fuzz harness, built with the ordinary compiler and flags and no
+# libFuzzer, fed each file of its own corpus once. A harness aborts when an
+# invariant fails, so this is the corpus as a regression test inside `make
+# test`, which a campaign (`make fuzz`, clang) is not. It fails on an empty
+# corpus: a replay over nothing reports success over a population of zero.
+FUZZ_HARNESSES := $(sort $(wildcard tests/fuzz/fuzz_*.cpp))
+FUZZ_REPLAYS := $(patsubst tests/fuzz/fuzz_%.cpp,$(APP_DIR)/fuzz/replay_%$(EXE_EXTENSION),$(FUZZ_HARNESSES))
+-include $(patsubst %$(EXE_EXTENSION),%.d,$(FUZZ_REPLAYS))
+
+$(APP_DIR)/fuzz/replay_%$(EXE_EXTENSION): tests/fuzz/fuzz_%.cpp tests/fuzz/replay_main.cpp \
+		$(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDE) -Itests -MMD -MP -MF $(APP_DIR)/fuzz/replay_$*.d -o $@ $< tests/fuzz/replay_main.cpp $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
+
+fuzz-replay: $(FUZZ_REPLAYS) ## Feed every corpus file once through its fuzz harness
+	@for r in $(FUZZ_REPLAYS); do \
+		name=$$(basename $$r $(EXE_EXTENSION) | sed 's/^replay_//'); \
+		inputs=$$(find $(FUZZ_CORPUS)/$$name -type f 2>/dev/null | sort); \
+		if [ -z "$$inputs" ]; then \
+			printf 'fuzz-replay: no corpus files for %s; this measures nothing\n' "$$name" >&2; exit 1; \
+		fi; \
+		LD_LIBRARY_PATH="$(TEST_LD_PATH)" $$r $$inputs || { printf 'fuzz-replay: %s failed\n' "$$name" >&2; exit 1; }; \
+	done
+
+# The allocation sweep: each harness over its corpus once for every allocation
+# the C code makes, with that one refused, and again with every later one
+# refused too. tests/fuzz/sweep_main.cpp says what has to hold. SWEEP_ONLY names
+# the harnesses to sweep (all when empty), SWEEP_JOBS how many files at once,
+# and SWEEP_ARGS passes more, such as --limit. A harness whose code allocates
+# nothing is named in SWEEP_NONE, so that one that stops allocating is noticed.
+FUZZ_SWEEPS := $(patsubst tests/fuzz/fuzz_%.cpp,$(APP_DIR)/fuzz/sweep_%$(EXE_EXTENSION),$(FUZZ_HARNESSES))
+-include $(patsubst %$(EXE_EXTENSION),%.d,$(FUZZ_SWEEPS))
+SWEEP_ONLY ?=
+SWEEP_JOBS ?= $(shell nproc 2>/dev/null || echo 1)
+SWEEP_ARGS ?=
+SWEEP_NONE := core
+SWEEP_CHOSEN = $(if $(SWEEP_ONLY),$(patsubst %,$(APP_DIR)/fuzz/sweep_%$(EXE_EXTENSION),$(SWEEP_ONLY)),$(FUZZ_SWEEPS))
+
+$(APP_DIR)/fuzz/sweep_%$(EXE_EXTENSION): tests/fuzz/fuzz_%.cpp tests/fuzz/sweep_main.cpp \
+		$(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDE) -Itests -rdynamic -MMD -MP -MF $(APP_DIR)/fuzz/sweep_$*.d -o $@ $< tests/fuzz/sweep_main.cpp $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
+
+check-alloc-sweep: $(SWEEP_CHOSEN) ## Refuse every allocation of every corpus conversation, one at a time and from each on (glibc only)
+	@failed=; for s in $(SWEEP_CHOSEN); do \
+		name=$$(basename $$s $(EXE_EXTENSION) | sed 's/^sweep_//'); \
+		inputs=$$(find $(FUZZ_CORPUS)/$$name -type f | sort); \
+		[ -n "$$inputs" ] || { printf 'check-alloc-sweep: no corpus for %s\n' "$$name" >&2; exit 1; }; \
+		printf '%s: ' "$$name"; want=0; \
+		case ' $(SWEEP_NONE) ' in *" $$name "*) want=3;; esac; \
+		LD_LIBRARY_PATH="$(TEST_LD_PATH)" $$s --jobs $(SWEEP_JOBS) $(SWEEP_ARGS) $$inputs; got=$$?; \
+		[ $$got -eq $$want ] || { printf 'check-alloc-sweep: %s: exit %s, not %s\n' "$$name" "$$got" "$$want" >&2; failed="$$failed $$name"; }; \
+	done; \
+	[ -z "$$failed" ] || { printf 'check-alloc-sweep: FAILED, again with SWEEP_ONLY="%s"\n' "$${failed# }" >&2; exit 1; }
 
 ####################################################################
 # Symbols
@@ -581,7 +661,7 @@ else
 	@printf 'check-symbols: skipped (Linux only)\n'
 endif
 
-test: $(APP_DIR)/$(TARGET) $(TEST_EXECUTABLES) $(TEST_GATES) ## Build and run the tests
+test: $(APP_DIR)/$(TARGET) $(TEST_EXECUTABLES) $(filter-out $(SKIP_GATES),$(TEST_GATES)) ## Build and run the tests
 	@for test_exe in $(TEST_EXECUTABLES); do \
 		test_name=$$(basename $$test_exe $(EXE_EXTENSION)); \
 		printf '\n### Running %s ###\n\n' "$$test_name"; \
@@ -749,6 +829,78 @@ else
 endif
 
 ####################################################################
+# ThreadSanitizer, in its own tree
+####################################################################
+
+# Every test runs, not a list of the ones that start threads, which someone
+# would have to remember to extend. ThreadSanitizer sees only the code it
+# instrumented, so every Ghoti.io library the tests load has to be built with
+# it too: tools/require-tsan-deps.sh refuses the run, naming the library and
+# the command that builds it, rather than report a clean result it could not
+# see.
+#
+# No LD_PRELOAD of the runtime: -fsanitize=thread puts libtsan first in each
+# program's NEEDED list. LD_PRELOAD is cleared, because one inherited from the
+# session gets ahead of the runtime.
+TSAN_FLAGS := -fsanitize=thread -fno-omit-frame-pointer -g -O1
+TSAN_BUILD_DIR := ./build/$(BUILD)-tsan
+TSAN_OBJ_DIR := $(TSAN_BUILD_DIR)/objects
+TSAN_FLAGS_STAMP := $(TSAN_OBJ_DIR)/.flags
+TSAN_APP_DIR := $(TSAN_BUILD_DIR)/apps
+TSAN_LIBOBJECTS := $(patsubst src/%.c,$(TSAN_OBJ_DIR)/%.o,$(SOURCES))
+TSAN_DEPFILES := $(TSAN_LIBOBJECTS:.o=.d) \
+	$(foreach pair,$(TEST_PAIRS),$(TSAN_OBJ_DIR)/tests/$(basename $(notdir $(word 1,$(subst |, ,$(pair))))).d)
+-include $(TSAN_DEPFILES)
+TSAN_ARCHIVE := $(TSAN_APP_DIR)/$(STATIC_TARGET)
+TSAN_SELF_LIBRARY := -Wl,--whole-archive $(TSAN_ARCHIVE) -Wl,--no-whole-archive $(DEP_LIBS)
+TSAN_CFLAGS := $(CFLAGS) -U_FORTIFY_SOURCE $(TSAN_FLAGS) -DGCFETCH_BUILD -fPIC
+TSAN_CXXFLAGS := $(CXXFLAGS) $(TSAN_FLAGS)
+TSAN_LDFLAGS := $(LDFLAGS) $(TSAN_FLAGS)
+
+$(TSAN_OBJ_DIR)/%.o: src/%.c $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(TSAN_CFLAGS) $(INCLUDE) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+$(TSAN_ARCHIVE): $(TSAN_LIBOBJECTS)
+	@mkdir -p $(@D)
+	@rm -f $@
+	ar rcs $@ $^
+
+$(TSAN_OBJ_DIR)/tests/%.o: tests/%.cpp $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(TSAN_CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+$(TSAN_OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(TSAN_CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+define tsan-test-executable-rule
+TSAN_TEST_OBJ_$1 := $(TSAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
+
+$(TSAN_APP_DIR)/$2$(EXE_EXTENSION): $$(TSAN_TEST_OBJ_$1) $(TSAN_ARCHIVE)
+	@mkdir -p $$(@D)
+	$(CXX) $(TSAN_CXXFLAGS) -o $$@ $$(TSAN_TEST_OBJ_$1) $(TSAN_LDFLAGS) $(TSAN_SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+endef
+
+$(foreach pair,$(TEST_PAIRS),\
+	$(eval $(call tsan-test-executable-rule,$(word 1,$(subst |, ,$(pair))),$(word 2,$(subst |, ,$(pair))))))
+
+TSAN_TEST_EXECUTABLES := $(addprefix $(TSAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSION),$(TEST_NAMES)))
+# halt_on_error: the first report ends the program with exitcode, so a race is
+# a failed program and not a warning in a passing log.
+TSAN_RUN_OPTIONS := halt_on_error=1 exitcode=66 second_deadlock_stack=1
+
+test-tsan: $(TSAN_TEST_EXECUTABLES) ## Build with ThreadSanitizer and run the tests (every Ghoti.io dependency in PREFIX built with it too)
+	@sh tools/require-tsan-deps.sh $(firstword $(TSAN_TEST_EXECUTABLES)) "$(LIB_INSTALL_PATH)/$(SUITE)"
+	@for test_exe in $(TSAN_TEST_EXECUTABLES); do \
+		printf '\n### ThreadSanitizer %s ###\n\n' "$$(basename $$test_exe)"; \
+		LD_PRELOAD= TSAN_OPTIONS="$(TSAN_RUN_OPTIONS)" \
+		LD_LIBRARY_PATH="$(LIB_INSTALL_PATH)/$(SUITE)$(if $(DEP_LIB_DIRS),:$(DEP_LIB_DIRS))" \
+			$$test_exe --gtest_brief=1 || exit 1; \
+	done
+	@printf '\nThreadSanitizer suite clean.\n'
+
+####################################################################
 # Fuzzing (libFuzzer)
 ####################################################################
 #
@@ -762,7 +914,16 @@ FUZZ_CC_OK := $(shell command -v $(FUZZ_CC) 2>/dev/null)
 # -fstrict-aliasing is named so that the fuzz tree's aliasing assumption is
 # stated rather than inherited from the fuzzing compiler's default. This line
 # carries -w, so the fuzz tree is not a warning gate.
-FUZZ_SAN := -fsanitize=address,$(UBSAN_CHECKS) -fno-omit-frame-pointer -g -O1 -fstrict-aliasing
+#
+# -fno-sanitize-recover is not optional. Without it UBSan prints and the run
+# goes on, libFuzzer sees no crash, and a campaign with undefined behavior in
+# its log exits 0; check-fuzz-ub holds the flags to it. implicit-conversion is
+# clang's and not GCC's, so it is asked for here, where the compiler has it.
+FUZZ_EXTRA := $(shell printf 'int probe(void);\n' | \
+	$(FUZZ_CC) -fsanitize=implicit-conversion -x c -c -o /dev/null - >/dev/null 2>&1 && \
+	printf '%s' '-fsanitize=implicit-conversion -fno-sanitize-recover=implicit-conversion')
+FUZZ_SAN := -fsanitize=address,$(UBSAN_CHECKS) -fno-sanitize-recover=$(UBSAN_CHECKS) $(FUZZ_EXTRA) \
+	-fno-omit-frame-pointer -g -O1 -fstrict-aliasing
 FUZZ_LIB_FLAGS := $(FUZZ_SAN) -fsanitize=fuzzer-no-link
 FUZZ_BIN_FLAGS := $(FUZZ_SAN) -fsanitize=fuzzer
 FUZZ_DIR := $(BUILD_DIR)/fuzz
@@ -774,6 +935,8 @@ FUZZ_CORPUS := tests/fuzz/corpus
 
 # A smoke-test length by default; for a real campaign: make fuzz FUZZ_TIME=3600
 FUZZ_TIME ?= 60
+# More for libFuzzer, such as FUZZ_ARGS="-max_len=4096".
+FUZZ_ARGS ?=
 
 $(FUZZ_OBJ_DIR)/%.o: src/%.c $(FUZZ_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
@@ -796,15 +959,45 @@ $$(FUZZ_APP_DIR)/$1: tests/fuzz/$1.cpp $$(wildcard tests/fuzz/*.h) \
 
 fuzz-run-$2: ## Run the $2 fuzzer for $$(FUZZ_TIME) seconds, seeded from its corpus
 fuzz-run-$2: $$(FUZZ_APP_DIR)/$1
-	@mkdir -p $$(FUZZ_CORPUS)/$2
+	@mkdir -p $$(FUZZ_DIR)/found/$2 $$(FUZZ_DIR)/artifacts
 	@printf '\n### Fuzzing $2 for $$(FUZZ_TIME)s ###\n'
-	@LD_LIBRARY_PATH="$$(TEST_LD_PATH)" $$(FUZZ_APP_DIR)/$1 $$(FUZZ_CORPUS)/$2 \
-		-max_total_time=$$(FUZZ_TIME) -print_final_stats=1
+	@LD_LIBRARY_PATH="$$(TEST_LD_PATH)" $$(FUZZ_APP_DIR)/$1 $$(FUZZ_DIR)/found/$2 $$(FUZZ_CORPUS)/$2 \
+		-max_total_time=$$(FUZZ_TIME) -print_final_stats=1 -artifact_prefix=$$(FUZZ_DIR)/artifacts/$2- $$(FUZZ_ARGS)
 endef
 
 $(eval $(call fuzz-rule,fuzz_core,core))
+$(eval $(call fuzz-rule,fuzz_fetch,fetch))
 
-fuzz: fuzz-run-core ## Build and run every fuzzer for $(FUZZ_TIME) seconds each
+fuzz: fuzz-run-core fuzz-run-fetch ## Build and run every fuzzer for $(FUZZ_TIME) seconds each
+
+# One harness with an overflow in it, built with the flags the fuzzers use, has
+# to exit nonzero, and the same without it to exit 0: a gate that fails for
+# another reason, a link error say, measures nothing. Skipped, and it says so,
+# where there is no clang.
+check-fuzz-ub: ## Fail unless the fuzz flags make undefined behavior a failing run
+	@if command -v $(FUZZ_CC) >/dev/null 2>&1 && command -v $(FUZZ_CXX) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory check-fuzz-ub-run; \
+	else \
+		printf 'check-fuzz-ub: SKIPPED: it needs %s and %s, so the fuzz flags are not gated here\n' \
+			'$(FUZZ_CC)' '$(FUZZ_CXX)' >&2; \
+	fi
+
+FUZZ_UB_DIR := $(BUILD_DIR)/fuzzub
+check-fuzz-ub-run:
+	@rm -rf $(FUZZ_UB_DIR) && mkdir -p $(FUZZ_UB_DIR)/seed && printf 'A' > $(FUZZ_UB_DIR)/seed/one
+	@for kind in ub:int clean:unsigned; do \
+		printf '#include <cstddef>\n#include <cstdint>\nextern "C" int LLVMFuzzerTestOneInput(const uint8_t * d, size_t n) {\n  static %s v = 0x7ffffff0;\n  if (n > 0) { v += d[0] | 0x10; }\n  return v == 0 ? 0 : 0;\n}\n' \
+			"$${kind#*:}" > $(FUZZ_UB_DIR)/$${kind%:*}.cpp; \
+		$(FUZZ_CXX) $(FUZZ_BIN_FLAGS) -std=c++20 -w -o $(FUZZ_UB_DIR)/$${kind%:*} $(FUZZ_UB_DIR)/$${kind%:*}.cpp || { \
+			printf 'check-fuzz-ub: a probe did not build, so this measures nothing\n' >&2; exit 1; }; \
+	done
+	@if ! $(FUZZ_UB_DIR)/clean $(FUZZ_UB_DIR)/seed -runs=0 -artifact_prefix=$(FUZZ_UB_DIR)/ >/dev/null 2>&1; then \
+		printf 'check-fuzz-ub: the control failed, so a failure proves nothing\n' >&2; exit 1; \
+	fi
+	@if $(FUZZ_UB_DIR)/ub $(FUZZ_UB_DIR)/seed -runs=0 -artifact_prefix=$(FUZZ_UB_DIR)/ >/dev/null 2>&1; then \
+		printf 'check-fuzz-ub: a planted signed overflow ran to exit 0, so no campaign can fail on undefined behavior\n' >&2; exit 1; \
+	fi
+	@printf 'check-fuzz-ub: planted undefined behavior fails the run, and the control does not\n'
 
 fuzz-clean: ## Remove the fuzz build (keeps the corpus)
 	-@rm -rf $(FUZZ_DIR)
@@ -929,6 +1122,11 @@ $(FLAGS_STAMP): force-flags
 $(ASAN_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(ASAN_SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)' > $@.new
+	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
+
+$(TSAN_FLAGS_STAMP): force-flags
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(CC) $(CXX) $(TSAN_CFLAGS) $(TSAN_CXXFLAGS) $(TSAN_LDFLAGS) $(INCLUDE) $(TSAN_SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(FUZZ_FLAGS_STAMP): force-flags

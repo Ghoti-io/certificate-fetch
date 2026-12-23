@@ -9,11 +9,8 @@ is worth. It is part of the [Ghoti.io suite](https://github.com/Ghoti-io/suite).
 
 ## Status
 
-**Scaffold only.** Nothing under *Scope* is implemented here yet. The library
-builds, installs, reports its version, and carries the suite's result
-vocabulary and allocator, and its gates and test harnesses are in place for the
-code to come, which moves here from `http-server`. No interface is stable until
-the suite's first release.
+**In development.** What *Scope* lists is implemented, for servers and for
+clients. No interface is stable until the suite's first release.
 
 ## The rule it is built round
 
@@ -21,11 +18,9 @@ the suite's first release.
 another certificate to check, which could need a fetch of its own. Nothing here is
 signed or trusted by the way it arrived: the evidence carries its own signature.
 [net](https://github.com/Ghoti-io/net), which it is built on, can do all of these
-things, so a gate over the compiled objects will hold the rule.
+things, so a gate over the compiled library (`make check-reach`) holds the rule.
 
 ## Scope
-
-What the library is for, as planned:
 
 - **One entry point.** The interface a server or a client installs for its TLS
   connections. There is no public way to make a request of one's own: an
@@ -62,10 +57,7 @@ This library sits between layers 3 and 4: it is built on `net`, `tls`, `http` an
 
 ## Dependencies
 
-It depends on `cutil` today, for the allocator. A library is declared as a
-dependency only once code here calls into it, so each of these is added by the
-commit that first does:
-
+- `cutil`, for the allocator, the event loop and its timers, and the lock.
 - `certificate`, for the requests to make and the addresses a certificate names.
 - `tls`, for what a suspended handshake wants, and to hand over the answers.
 - `http`, for the HTTP/1.1 codec.
@@ -78,17 +70,29 @@ find is a hard error naming the fix.
 
 ```c
 #include <ghoti.io/certificate-fetch/certificate-fetch.h>
+#include <ghoti.io/net/net.h>
 
-#include <stdio.h>
-
-int main(void) {
-  printf("Ghoti.io Certificate Fetch %s (0x%06x)\n", gcfetch_version_string(),
-      gcfetch_version_number());
-  return 0;
+/* Has client certificates that name a CRL or an OCSP responder checked against
+ * what is there. `tls` is the server's TLS configuration, and `settings` the
+ * settings its listener will be given. */
+GCFETCH_Result fetch_evidence(GNIO_Server * server, GTLS_ContextConfig * tls,
+    GNIO_TlsSettings * settings, GCFETCH_Fetcher ** fetcher) {
+  GCFETCH_Config config;
+  gcfetch_config_default(&config);
+  config.budget = gnio_server_budget(server);
+  GCFETCH_Result result = gcfetch_create(&config, fetcher);
+  if (result == GCFETCH_OK) {
+    tls->revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    settings->fetcher = gcfetch_tls_fetcher(*fetcher);
+  }
+  return result;
 }
 ```
 
-`examples/version.c` is this program; `make examples` builds it.
+A client is the same, with the settings of the endpoint its dialer uses. When the
+connections are gone, call `gcfetch_destroy`, and do so before the budget's owner
+is destroyed. `examples/fetch_evidence.c` has this function in a program, and
+`make examples` builds it.
 
 ## The API so far
 
@@ -98,9 +102,14 @@ int main(void) {
   macros of the headers.
 - `allocator.h`: `GCFETCH_Allocator`, which is cutil's `GCU_Allocator`, and
   `gcfetch_allocator_default`.
+- `fetcher.h`: `GCFETCH_Fetcher`, made from a `GCFETCH_Config` by
+  `gcfetch_create` and given to a TLS configuration by `gcfetch_tls_fetcher`;
+  `GCFETCH_Settings`, the bounds on time, size and number, which
+  `gcfetch_configure` changes while it runs; `gcfetch_counts`, what it has done;
+  and `gcfetch_quiesce` and `gcfetch_destroy`.
 - `certificate-fetch.h` includes everything.
 
-The design, and the conventions the code to come will follow, are in
+The design is in
 [documentation/design.md](documentation/design.md).
 
 ## Building
@@ -119,7 +128,8 @@ links with `pkg-config --cflags --libs ghoti.io-certificate-fetch-0`.
 the version namespace (`check-symbols`), strict-aliasing warnings are armed
 (`check-aliasing`), every compile rule records its flags (`check-stamps`), the
 library includes and links nothing but its declared dependencies
-(`check-edges`), the hardening flags are in effect and the library binds its
+(`check-edges`), it can reach no TLS, proxy or pool of `net`'s (`check-reach`),
+the hardening flags are in effect and the library binds its
 symbols when it is loaded (`check-harden`), the examples build, and the
 ASan+UBSan test programs build (`check-sanitizer-build`). `make test-asan` and
 `make test-valgrind` run the tests under the sanitizers and Valgrind, and

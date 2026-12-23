@@ -48,6 +48,8 @@ const char * gcfetch_result_string(GCFETCH_Result result) {
     return "Invalid argument";
   case GCFETCH_ERR_INTERNAL:
     return "Internal error";
+  case GCFETCH_ERR_REFUSED:
+    return "Refused";
   case GCFETCH_RESULT_COUNT:
     break;
   }

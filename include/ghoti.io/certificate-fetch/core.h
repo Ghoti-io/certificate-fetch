@@ -39,9 +39,9 @@ extern "C" {
  * Zero is success. ::GCFETCH_RESULT_COUNT closes the enum so that a test can
  * check the string table is complete. This is the vocabulary the Ghoti.io
  * libraries share, in their order, so a value means the same thing in each of
- * them. No function of this library returns one yet, because none of them can
- * fail; a code this library comes to need is added before
- * ::GCFETCH_RESULT_COUNT, so the values here keep their numbers.
+ * them, up to ::GCFETCH_ERR_INTERNAL; ::GCFETCH_ERR_REFUSED after it is one this
+ * library adds. A further one is added before ::GCFETCH_RESULT_COUNT, so the
+ * values here keep their numbers.
  */
 typedef enum {
   GCFETCH_OK = 0,          ///< Operation succeeded.
@@ -53,6 +53,7 @@ typedef enum {
   GCFETCH_ERR_OOM,         ///< The allocator returned NULL.
   GCFETCH_ERR_INVALID,     ///< A caller-supplied argument is wrong.
   GCFETCH_ERR_INTERNAL,    ///< The library's own invariant failed; a bug.
+  GCFETCH_ERR_REFUSED,     ///< Not in the state the call is for; nothing was done.
   GCFETCH_RESULT_COUNT     ///< Number of result codes; not itself one.
 } GCFETCH_Result;
 

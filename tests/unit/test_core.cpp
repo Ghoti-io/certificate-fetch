@@ -48,7 +48,9 @@ TEST(Result, VocabularyIsTheSuitesInItsOrder) {
   EXPECT_EQ(GCFETCH_ERR_OOM, 6);
   EXPECT_EQ(GCFETCH_ERR_INVALID, 7);
   EXPECT_EQ(GCFETCH_ERR_INTERNAL, 8);
-  EXPECT_EQ(GCFETCH_RESULT_COUNT, 9);
+  // The library's own, after the shared ones.
+  EXPECT_EQ(GCFETCH_ERR_REFUSED, 9);
+  EXPECT_EQ(GCFETCH_RESULT_COUNT, 10);
 }
 
 int main(int argc, char ** argv) {

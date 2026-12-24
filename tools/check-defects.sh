@@ -604,14 +604,20 @@ plant fetch-host-port-dropped src/fetch/request.c testFetch_request \
 # An OCSP request that fits a GET sent as a POST (RFC 5019 section 5).
 plant fetch-post-short src/fetch/request.c testFetch_request \
   'FetchRequest.AShortOcspRequestIsAGet @ fetch-post-short' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX &&' \
-    '    if (cr == GCERT_OK && n <= 0 &&'
+    '        sent_len(&g) <= GCFETCH_GET_URL_MAX) {' \
+    '        sent_len(&g) <= 0) {'
 
 # One that does not fit sent as a GET.
 plant fetch-get-long src/fetch/request.c testFetch_request \
   'FetchRequest.ALongOcspRequestIsAPostOfTheRequestAsItWas @ fetch-get-long' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX &&' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_URL_MAX &&'
+    '        sent_len(&g) <= GCFETCH_GET_URL_MAX) {' \
+    '        sent_len(&g) <= GCFETCH_URL_MAX) {'
+
+# A URL with no path asked for without counting the "/" that is added to it.
+plant fetch-get-slash-uncounted src/fetch/request.c testFetch_request \
+  'FetchRequest.AUrlWithNoPathCountsTheSlashItsRequestAdds @ fetch-get-slash' \
+  '      (slash ? 1u : 0u);' \
+  '      (slash ? 0u : 0u);'
 
 # base64url, where the standard alphabet is the one a responder reads.
 plant fetch-base64url src/fetch/request.c testFetch_request \
@@ -630,13 +636,13 @@ plant fetch-base64url src/fetch/request.c testFetch_request \
 
 plant fuzz-fetch-get-boundary-low src/fetch/request.c fuzz-replay \
   'a request that is a GET past 255 octets or a POST within them' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX &&' \
-    '    if (cr == GCERT_OK && n < GCFETCH_GET_URL_MAX &&'
+    '        sent_len(&g) <= GCFETCH_GET_URL_MAX) {' \
+    '        sent_len(&g) < GCFETCH_GET_URL_MAX) {'
 
 plant fuzz-fetch-get-boundary-high src/fetch/request.c fuzz-replay \
   'a request that is a GET past 255 octets or a POST within them' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX &&' \
-    '    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX + 1 &&'
+    '        sent_len(&g) <= GCFETCH_GET_URL_MAX) {' \
+    '        sent_len(&g) <= GCFETCH_GET_URL_MAX + 1) {'
 
 # ---- The exchange --------------------------------------------------------------
 

@@ -128,6 +128,18 @@ TEST(FetchRequest, TheGetBoundaryIsTheWholeUrl) {
   }
 }
 
+TEST(FetchRequest, AUrlWithNoPathCountsTheSlashItsRequestAdds) {
+  // "http://o.test?ppp.../QUFB..." is asked for as "http://o.test/?ppp...".
+  const std::string head = "http://o.test?";
+  for (size_t total : {254u, 255u}) {
+    const std::string url = head + std::string(total - head.size() - 1 - 40, 'p');
+    Built b(url, GCFETCH_KIND_OCSP, Plain(10));
+    ASSERT_EQ(b.result, GCFETCH_OK);
+    EXPECT_EQ(b.method, total == 254 ? "GET" : "POST")
+        << total << " [check: fetch-get-slash]";
+  }
+}
+
 TEST(FetchRequest, TheEncodingIsStandardBase64WithThreeCharactersEscaped) {
   // 0xFB 0xEF 0xBE is "++++" and 0xFF 0xFF 0xFF is "////" in the standard
   // alphabet (RFC 4648 section 4), where base64url has "-" and "_" instead;

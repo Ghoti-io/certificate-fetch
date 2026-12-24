@@ -73,6 +73,15 @@ static GCFETCH_Result make_target(const GCFETCH_Allocator * allocator,
   return GCFETCH_OK;
 }
 
+// The octets of the URL a request for @p u asks for: a URL with no path is
+// asked for with a "/" it does not spell, which counts (RFC 5019 section 5
+// bounds the whole of it).
+static size_t sent_len(const GCFETCH_Url * u) {
+  const int slash = u->path_len == 0 || u->path[0] == '?';
+  return sizeof "http://" - 1 + u->authority_len + u->path_len +
+      (slash ? 1u : 0u);
+}
+
 // The `Host` value is the URL's authority as it was written, which is what
 // RFC 9112 section 3.2 and RFC 9110 section 7.2 ask for: the port is there
 // when the URL gave one, whatever it is, and not when it did not. The dialed
@@ -113,8 +122,8 @@ GCFETCH_Result gcfetch_request_build(const char * url, size_t url_len,
     GCERT_Result cr = gcert_ocsp_request_url(
         url, url_len, request, request_len, get, cap, &n);
     GCFETCH_Url g;
-    if (cr == GCERT_OK && n <= GCFETCH_GET_URL_MAX &&
-        gcfetch_url_parse(get, n, &g) == GCFETCH_OK) {
+    if (cr == GCERT_OK && gcfetch_url_parse(get, n, &g) == GCFETCH_OK &&
+        sent_len(&g) <= GCFETCH_GET_URL_MAX) {
       r = make_target(allocator, &g, storage, &out->target, &out->target_len);
       if (r == GCFETCH_OK) {
         make_authority(&g, out);

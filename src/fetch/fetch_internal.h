@@ -158,7 +158,8 @@ typedef struct GCFETCH_Request {
  *
  * An OCSP request (@p kind ::GCFETCH_KIND_OCSP with a non-empty @p request) is
  * a GET of the URL, a slash and the standard base64 of the request when the
- * whole of that is at most ::GCFETCH_GET_URL_MAX octets, and a POST of
+ * whole of that, as it is asked for, is at most ::GCFETCH_GET_URL_MAX octets,
+ * and a POST of
  * the request to the URL as written otherwise (RFC 5019 section 5, RFC 6960
  * appendix A.1). Everything else is a GET of the URL as written. The fields
  * are `Connection: close`, `User-Agent`, and `Accept` or `Content-Type`:

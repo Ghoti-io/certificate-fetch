@@ -656,7 +656,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
         req.get(), request_len, get.data(), get.size(), &n);
     GCFETCH_Url g;
     const bool fits = cr == GCERT_OK && n <= 255 &&
-        gcfetch_url_parse(get.data(), n, &g) == GCFETCH_OK;
+        gcfetch_url_parse(get.data(), n, &g) == GCFETCH_OK &&
+        // As asked for: with the "/" a URL with no path does not spell.
+        7 + g.authority_len +
+                g.path_len + (g.path_len == 0 || g.path[0] == '?' ? 1 : 0) <=
+            255;
     if (fits != (method == "GET")) {
       Broken("a request that is a GET past 255 octets or a POST within them");
     }

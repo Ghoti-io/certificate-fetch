@@ -118,7 +118,8 @@ and `Content-Length` for a POST: no credential, cookie, proxy field or
 `Accept-Encoding`. An OCSP request is a GET when the URL the certificate
 library writes for it (the responder's URL, a slash and the standard base64
 of the request, with `+`, `/` and `=` percent-encoded) is at most 255 octets
-(RFC 5019 section 5), and otherwise a POST of the request to the responder's
+(RFC 5019 section 5), counting the `/` that the request adds when the URL has a
+query and no path, and otherwise a POST of the request to the responder's
 URL as written. A CRL is a GET of the URL as written.
 
 **The exchange** (`src/fetch/exchange.c`) is one request and its response over

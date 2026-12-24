@@ -90,6 +90,29 @@ TEST(Fetcher, AnOcspAnswerDecidesWithoutAList) {
   EXPECT_EQ(r.resp.accepted.load(), 1);
 }
 
+// An answer that arrives whole and decides nothing, here one about another certificate,
+// has `tls` ask a second time in the same handshake, for the lists only.
+TEST(Fetcher, AnAnswerThatDecidesNothingIsFollowedByTheList) {
+  for (const bool revoked : {false, true}) {
+    SCOPED_TRACE(revoked);
+    Rig r;
+    r.mode = GTLS_REVOCATION_HARD;
+    r.resp.answer = [](const std::string & request) {
+      return Responder::Ok(request.find("/ca.crl") == std::string::npos
+              ? fx().ocsp_answer
+              : fx().crl);
+    };
+    r.Start();
+    EXPECT_EQ(r.Serve(revoked ? &fx().revoked : &fx().good), !revoked);
+    EXPECT_EQ(r.resp.Count("/ca.crl"), 1);
+    if (!revoked) {
+      ASSERT_EQ(r.reports.size(), 1u);
+      EXPECT_EQ(r.reports[0].summary, GTLS_REVOCATION_CHECKED);
+      EXPECT_EQ(r.reports[0].outcome[0].source, GCERT_SOURCE_FETCHED);
+    }
+  }
+}
+
 // ---- What a client fetches -----------------------------------------------------------
 
 TEST(Fetcher, AClientFetchesTheListAServersCertificateNames) {
